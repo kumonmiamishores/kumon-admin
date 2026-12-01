@@ -1,9 +1,10 @@
 import {parseDraft,reconcile} from './ksis-model.mjs';
 const $=id=>document.getElementById(id),base='https://fgxvthlzqouczldezgqw.supabase.co';
 const node=(t,txt)=>{const n=document.createElement(t);if(txt!=null)n.textContent=txt;return n;};
+let selected=new Set();
 let key='',token='',factor='',challenge='',generation=0,students=[],draft=null,busy=false,timer;
 const notice=t=>$('notice').textContent=t;
-function reset(){generation++;key=token=factor=challenge='';students=[];draft=null;busy=false;clearTimeout(timer);for(const i of ['anon','email','password','otp','draft'])$(i).value='';$('source').checked=false;$('rows').replaceChildren();$('counts').textContent='';$('app').hidden=true;$('logout').hidden=true;$('login').hidden=false;$('loginform').hidden=false;$('mfaform').hidden=true;}
+function reset(){generation++;key=token=factor=challenge='';students=[];draft=null;selected.clear();busy=false;clearTimeout(timer);for(const i of ['anon','email','password','otp','draft'])$(i).value='';$('source').checked=false;$('rows').replaceChildren();$('counts').textContent='';$('app').hidden=true;$('logout').hidden=true;$('login').hidden=false;$('loginform').hidden=false;$('mfaform').hidden=true;}
 function touch(){clearTimeout(timer);timer=setTimeout(()=>{reset();notice('Session cleared after inactivity.');},900000);}
 async function req(path,body,auth=true,range){
  const g=generation,headers={apikey:key};if(auth&&token)headers.Authorization='Bearer '+token;
@@ -31,30 +32,61 @@ $('mfaform').onsubmit=e=>{e.preventDefault();action(async()=>{const code=$('otp'
 $('logout').onclick=async()=>{try{if(token)await fetch(base+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+token},credentials:'omit',redirect:'error'});}catch{}finally{reset();notice('Signed out.');}};
 for(const ev of ['pointerdown','keydown'])document.addEventListener(ev,()=>{if(token)touch();});
 window.addEventListener('pagehide',reset);window.addEventListener('pageshow',e=>{if(e.persisted)reset();});
-$('load').onclick=()=>action(async g=>{if(!$('source').checked)throw Error('Confirm report settings first');const f=$('draft').files[0];if(!f||f.size>5e6)throw Error('Select local JSON under 5 MB');const d=parseDraft(JSON.parse(await f.text()));if(g!==generation)return;await loadStudents();draft=d;$('draft').value='';render();notice('Local report compared; no student data changed.');});
-$('refresh').onclick=()=>action(async()=>{await loadStudents();render();notice('Attendance refreshed.');});
+$('load').onclick=()=>action(async g=>{if(!$('source').checked)throw Error('Confirm report settings first');const f=$('draft').files[0];if(!f||f.size>5e6)throw Error('Select local JSON under 5 MB');const d=parseDraft(JSON.parse(await f.text()));if(g!==generation)return;await loadStudents();draft=d;selected.clear();$('draft').value='';render();notice('Local report compared; no student data changed.');});
+$('refresh').onclick=()=>action(async()=>{await loadStudents();selected.clear();render();notice('Attendance refreshed.');});
 $('exceptions').onchange=render;
 function editRow(r){
- const div=node('details');div.className='flag';div.append(node('summary','Review or correct source row '+r.row));div.append(node('p','Source '+r.source_file+'/'+r.source_page+' · row '+r.row+' · '+r.original.flags.join('; ')));
+ const div=node('details');div.className='flag';div.append(node('summary','File '+r.source_file+' · page '+r.source_page+' · row '+r.row+' · '+r.last_name+', '+r.first_name));div.append(node('p','Source '+r.source_file+'/'+r.source_page+' · row '+r.row+' · '+r.original.flags.join('; ')));
  for(const k of ['kumon_id','first_name','last_name','subject','st1','st2','enroll_date','st2_end_month']){
-  const label=node('label',k.replaceAll('_',' '));const input=node('input');input.value=r.pending?.[k]??r[k];input.maxLength=300;input.oninput=()=>{r.pending={...(r.pending||{}),[k]:input.value};};label.append(input);div.append(label);
+  const label=node('label',k.replaceAll('_',' '));const input=node('input');input.value=r.pending?.[k]??r[k];input.maxLength=300;input.oninput=()=>{r.pending={...(r.pending||{}),[k]:input.value};selected.clear();document.querySelectorAll('.identity-select').forEach(c=>c.checked=false);updateSelection();};label.append(input);div.append(label);
  }
- const b=node('button','Confirm corrections against original source');b.onclick=()=>{Object.assign(r,r.pending||{});delete r.pending;r.checked=true;render();};div.append(b);return div;
+ const b=node('button','Confirm corrections against original source');b.onclick=()=>{Object.assign(r,r.pending||{});delete r.pending;r.checked=true;selected.clear();render();};div.append(b);return div;
 }
+function sourceRef(m){return 'K-SIS '+draft.month+'; '+m.rows.map(x=>x.source_file+'/'+x.source_page+' row '+x.row).join(', ');}
+async function verify(m){const rr=await req('/rest/v1/rpc/ksis_verify_student',{p_student_id:m.student.id,p_kumon_id:m.id,p_first_name:m.first,p_last_name:m.last,p_source_reference:sourceRef(m)});if(!['verified','already_verified'].includes(rr.data))throw Error('Unexpected verification response');return rr.data;}
+function eligible(m){return m.canVerify&&m.state==='Initial verification'&&!m.rows.some(x=>x.pending);}
+function updateSelection(){ $('selectioncount').textContent=selected.size+' individually selected for verification'; }
+$('bulk').onclick=()=>action(async g=>{
+ if(!draft||draft.rows.some(x=>x.pending))throw Error('Confirm or discard pending corrections first');
+ const list=reconcile(draft.rows,students).matches.filter(m=>selected.has(m.id)&&eligible(m));
+ if(!list.length||list.length!==selected.size)throw Error('Selection changed; review again');
+ if(!confirm('Confirm that you personally checked the original K-SIS source for all '+list.length+' selected identities. Only these identities will be recorded.'))return;
+ let done=0,failed=false;
+ for(const m of list){if(g!==generation)return;try{await verify(m);done++;selected.delete(m.id);touch();notice('Recorded '+done+' of '+list.length);}catch{failed=true;break;}}
+ if(g!==generation)return;selected.clear();try{await loadStudents();render();}catch{students=[];draft=null;$('rows').replaceChildren();$('counts').textContent='';updateSelection();throw Error(done+' recorded; roster refresh failed. Reimport before continuing.');}
+ notice(done+' of '+list.length+' recorded or already verified.'+(failed?' Stopped at first rejection; refresh and review before retrying.':''));
+});
+$('save').onclick=()=>action(async()=>{
+ if(!draft||draft.rows.some(x=>x.pending))throw Error('Confirm pending corrections first');
+ const rows=draft.rows.map(r=>{const {original,index,checked,pending,...data}=r;return {...data,flags:[...r.flags],original_source:original.original_source??original};});
+ const payload={schema:'ksis-draft-v1',center:'Miami Shores',status:'UNVERIFIED_DRAFT',month:draft.month,expected:rows.length,rows};
+ const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
+ const a=node('a');a.href=url;a.download='ksis-'+draft.month+'-corrected-draft.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ notice('Corrected local draft saved. OCR flags retained; source review required upon reimport.');
+});
 function render(){
  const root=$('rows');root.replaceChildren();if(!draft)return;
- const r=reconcile(draft.rows,students);$('counts').textContent=draft.month+' · '+draft.rows.length+' subject rows · '+r.matches.length+' candidate IDs · '+r.matches.filter(x=>x.state==='Verified identity').length+' recognized · '+r.exceptions.length+' invalid rows · '+r.absent.length+' Attendance exceptions';
- for(const row of r.exceptions)root.append(editRow(row));
+ const r=reconcile(draft.rows,students);
+ const recognized=r.matches.filter(x=>x.state==='Verified identity').length;
+ const initial=r.matches.filter(eligible).length;
+ const conflicts=r.matches.filter(x=>x.state!=='Verified identity'&&x.state!=='Initial verification').length;
+ const enrollment=r.matches.filter(x=>x.subjectDiff||x.student&&!x.student.active||x.rows.some(y=>y.st1!=='C'||y.st2)).length;
+ $('counts').textContent=draft.month+' · '+draft.rows.length+' subject rows · '+r.matches.length+' candidate IDs · '+recognized+' recognized · '+initial+' initial matches · '+conflicts+' identity exceptions · '+r.exceptions.length+' invalid rows · '+enrollment+' enrollment review · '+r.absent.length+' Attendance exceptions';
+ for(const id of selected)if(!r.matches.some(m=>m.id===id&&eligible(m)))selected.delete(id);updateSelection();
+ function group(title,items){const d=node('details');d.open=true;d.className='panel';d.append(node('summary',title+' ('+items.length+')'));for(const x of items)d.append(x);root.append(d);}
+ group('Invalid OCR rows',r.exceptions.map(editRow));
+ const buckets=[[],[],[],[]];
  for(const m of r.matches){
-  if($('exceptions').checked&&!m.review)continue;
+  const enrollmentReview=m.subjectDiff||m.student&&!m.student.active||m.rows.some(y=>y.st1!=='C'||y.st2);
+  if($('exceptions').checked&&m.state==='Verified identity'&&!enrollmentReview)continue;
   const box=node('details');box.className='panel';box.append(node('summary',m.last+', '+m.first+' · '+m.id+' · '+m.state));
+  box.append(node('p','K-SIS: '+m.last+', '+m.first+' | Attendance: '+(m.student?m.student.last_name+', '+m.student.first_name:'No exact ID match')));
   box.append(node('p','Reported subjects: '+m.subjectSet+' | Attendance: '+(m.student?.subjects.join('/')??'No match')+(m.subjectDiff?' · subject difference':'')+(m.student&&!m.student.active?' · Attendance inactive':'')));
   for(const x of m.rows){box.append(node('p','Source '+x.source_file+'/'+x.source_page+' row '+x.row+' · '+x.subject+' · ST1 '+x.st1+' · ST2 '+x.st2+' · Enrolled '+x.enroll_date));box.append(editRow(x));}
-  if(m.canVerify){const b=node('button','Verify identity against K-SIS source');b.onclick=()=>action(async()=>{if(m.rows.some(x=>x.pending))throw Error('Confirm pending row corrections first');if(!confirm('I checked the original K-SIS report and confirm this ID and name belong to the selected Attendance student.'))return;
-    const ref='K-SIS '+draft.month+'; '+m.rows.map(x=>x.source_file+'/'+x.source_page+' row '+x.row).join(', ');
-    const rr=await req('/rest/v1/rpc/ksis_verify_student',{p_student_id:m.student.id,p_kumon_id:m.id,p_first_name:m.first,p_last_name:m.last,p_source_reference:ref});if(!['verified','already_verified'].includes(rr.data))throw Error('Unexpected verification response');await loadStudents();render();notice(rr.data==='already_verified'?'Identity already verified.':'Identity verification recorded.');
-  });box.append(b);}
-  root.append(box);
+  if(eligible(m)){const label=node('label',' I checked ID and name against original K-SIS source');label.className='check';const c=node('input');c.type='checkbox';c.className='identity-select';c.checked=selected.has(m.id);c.onchange=()=>{if(c.checked)selected.add(m.id);else selected.delete(m.id);updateSelection();};label.prepend(c);box.append(label);}
+  if(m.canVerify){const b=node('button','Verify this identity');b.onclick=()=>action(async()=>{if(m.rows.some(x=>x.pending))throw Error('Confirm pending row corrections first');if(!confirm('I checked the original K-SIS report and confirm the ID and name.'))return;await verify(m);selected.delete(m.id);await loadStudents();render();notice('Identity verification recorded.');});box.append(b);}
+  buckets[m.state==='Initial verification'?1:m.state!=='Verified identity'?0:enrollmentReview?2:3].push(box);
  }
- const absent=node('details');absent.append(node('summary','Active Attendance students not matched ('+r.absent.length+')'));for(const s of r.absent)absent.append(node('p',s.last_name+', '+s.first_name+' · '+(s.kumon_id??'Missing ID')));root.append(absent);
+ group('Identity conflicts / missing matches',buckets[0]);group('Initial identity verification',buckets[1]);group('Verified identities — enrollment review only',buckets[2]);if(!$('exceptions').checked)group('Verified identities — no current exception',buckets[3]);
+ group('Active Attendance students not matched',r.absent.map(s=>node('p',s.last_name+', '+s.first_name+' · '+(s.kumon_id??'Missing ID'))));
 }
