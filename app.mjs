@@ -1,4 +1,4 @@
-import {hierarchy,summarize,exceptions,cents} from './model.mjs';
+import {hierarchy,summarize,exceptions,cents,reviewDraft,newestFirst} from './model.mjs';
 const $=id=>document.getElementById(id), base='https://gscdlyzyphgldnsdwouc.supabase.co';
 const origin='https://kumonmiamishores.github.io';
 let anon='', token='', factor='', challenge='', customers=[], epoch=0, busy=false, idle=null;
@@ -7,7 +7,7 @@ const clear=(el)=>el.replaceChildren();
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n;};
 const money=c=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 const v=x=>x==null?'Not reported':String(x);
-function reset(msg='Signed out.'){epoch++;token=anon=factor=challenge='';customers=[];busy=false;clearTimeout(idle);$('login').hidden=false;$('loginform').hidden=false;$('mfaform').hidden=true;$('app').hidden=true;$('logout').hidden=true;for(const id of ['anon','email','password','otp','search'])$(id).value='';clear($('results'));clear($('detail'));notice(msg);}
+function reset(msg='Signed out.'){epoch++;token=anon=factor=challenge='';customers=[];busy=false;clearTimeout(idle);$('login').hidden=false;$('loginform').hidden=false;$('mfaform').hidden=true;$('app').hidden=true;$('logout').hidden=true;for(const id of ['anon','email','password','otp','search'])$(id).value='';clear($('results'));clear($('detail'));clear($('draftreview'));$('draftfile').value='';$('filtersconfirmed').checked=false;$('rosterpanel').open=false;notice(msg);}
 function touch(){clearTimeout(idle);idle=setTimeout(()=>reset('Session cleared after 15 minutes of inactivity.'),900000);}
 async function request(path,body,auth=true){
   const generation=epoch;
@@ -52,11 +52,25 @@ async function loadFamily(id){
   root.append(el('p','Invoice balances summed once; customer aggregate balances excluded. Unapplied credits/payments are shown separately; no automatic netting.'));
   for(const {c,invoices,payments,credits,templates} of results){
     root.append(el('h3',v(c.display_name)+' · Customer #'+c.id),el('p','Parent: '+v(c.parent_id)+' · Active: '+v(c.active)+' · Bill with parent: '+v(c.bill_with_parent)));
-    for(const i of invoices){const b=el('div');b.append(table(['Invoice date','Due date','Total','Outstanding'],[[i.invoice_date,i.due_date,i.total_amount,i.balance]]),table(['Student field','Source value','Definition'],fieldRows(i.student_fields)),table(['Line type','Product','Description','Qty','Rate','Amount'],lineRows(i.lines)),el('p','Student charge attribution requires verified Kumon identity; shared invoice outstanding not allocated by student.'));root.append(detail('Invoice '+v(i.invoice_number)+' · '+money(cents(i.balance)),b));}
+    root.append(el('h3','Outstanding invoices'));
+    for(const i of invoices.filter(i=>i.balance>0).sort(newestFirst)){const b=el('div');b.append(table(['Invoice date','Due date','Total','Outstanding'],[[i.invoice_date,i.due_date,i.total_amount,i.balance]]),table(['Student field','Source value','Definition'],fieldRows(i.student_fields)),table(['Line type','Product','Description','Qty','Rate','Amount'],lineRows(i.lines)),el('p','Student charge attribution requires verified Kumon identity; shared invoice outstanding not allocated by student.'));root.append(detail('Invoice '+v(i.invoice_number)+' · '+money(cents(i.balance)),b));}
     for(const t of templates){const b=el('div');b.append(table(['Template ID','Reference','Type','Active','Amount','Next invoice'],[[t.id,t.recurring_reference,t.recurring_type,t.active,t.total_amount,t.next_date]]),table(['Start','End','Interval','Every','Day','Days before','Max occurrences'],[[t.start_date,t.end_date,t.interval_type,t.num_interval,t.day_of_month,t.days_before,t.max_occurrences]]),table(['Student field','Source value','Definition'],fieldRows(t.student_fields)),table(['Line type','Product','Description','Qty','Rate','Amount'],lineRows(t.lines)));root.append(detail('Recurring · '+v(t.template_name),b));}
-    root.append(detail('Payments ('+payments.length+')',table(['Date','Amount','Unapplied','Linked invoice IDs'],payments.map(p=>[p.payment_date,p.total_amount,p.unapplied_amount,(p.linked_invoices||[]).map(x=>x.invoice_id).join(', ')]))),detail('Credit memos ('+credits.length+')',table(['Date','Amount','Remaining credit'],credits.map(c=>[c.credit_date,c.total_amount,c.remaining_credit]))));
+    const history=el('div');
+    for(const i of invoices.filter(i=>i.balance===0).sort(newestFirst)){const b=el('div');b.append(table(['Invoice date','Due date','Total','Outstanding'],[[i.invoice_date,i.due_date,i.total_amount,i.balance]]),table(['Student field','Source value','Definition'],fieldRows(i.student_fields)),table(['Line type','Product','Description','Qty','Rate','Amount'],lineRows(i.lines)),el('p','Student charge attribution requires verified Kumon identity; shared invoice outstanding not allocated by student.'));history.append(detail('Invoice '+v(i.invoice_number)+' · '+money(cents(i.balance)),b));}
+    root.append(detail('Paid / zero-balance invoice history ('+invoices.filter(i=>i.balance===0).length+')',history));
+    root.append(detail('Payments ('+payments.length+')',table(['Date','Amount','Unapplied','Linked invoice IDs'],[...payments].sort(newestFirst).map(p=>[p.payment_date,p.total_amount,p.unapplied_amount,(p.linked_invoices||[]).map(x=>x.invoice_id).join(', ')]))),detail('Credit memos ('+credits.length+')',table(['Date','Amount','Remaining credit'],[...credits].sort(newestFirst).map(c=>[c.credit_date,c.total_amount,c.remaining_credit]))));
     for(const issue of exceptions(c,invoices,templates))root.append(el('div',issue,'flag'));
   }
   root.append(el('h3','Reconciliation review'),el('p','K-SIS roster, effective-dated tuition policy, deposits, financial closeout and Accounting To-Do persistence require verified mappings and separately authorized data services. No accounting correction can be executed here.'));
   notice('Live accounting evidence retrieved. Review exceptions before using student attribution.');
 }
+
+$('reviewdraft').onclick=()=>action(async g=>{
+ clear($('draftreview'));
+ if(!token||$('app').hidden||!$('filtersconfirmed').checked)throw Error('Confirm source filters before preview');
+ const f=$('draftfile').files[0];if(!f||f.size>5*1024*1024)throw Error('Select a draft JSON under 5 MB');
+ const d=JSON.parse(await f.text());if(g!==epoch)return;
+ const r=reviewDraft(d);
+ $('draftreview').append(el('h3','UNVERIFIED OCR DRAFT — '+d.month),el('p','Rows '+r.rows+' / '+r.expected+' · candidate unique IDs '+r.candidateIds+' · flagged '+r.flagged+' · '+(r.countMatches?'Count matches only':'COUNT MISMATCH: stop review')),el('p','Every row requires source verification. No approval, persistence, automatic linking or status change.'),table(['Source','Row','Kumon ID','Student','Subject','ST1','ST2','Enroll date','ST2 end','Flags'],d.rows.map(x=>[x.source_file+'/'+x.source_page,x.row,x.kumon_id,x.last_name+', '+x.first_name,x.subject,x.st1,x.st2,x.enroll_date,x.st2_end_month,x.flags.join('; ')])));
+ $('draftfile').value='';notice('Local draft preview only. No roster records changed.');
+});

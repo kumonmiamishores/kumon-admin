@@ -30,3 +30,17 @@ export function exceptions(customer,invoices,templates){
   for(const t of templates)if(!t.student_fields?.length)issues.push('Recurring template '+t.id+': student mapping requires review.');
   return issues;
 }
+
+export function reviewDraft(d){
+ if(!d||d.schema!=='ksis-draft-v1'||d.center!=='Miami Shores'||d.status!=='UNVERIFIED_DRAFT'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(d.month)||!Number.isSafeInteger(d.expected)||d.expected<1||d.expected>10000||!Array.isArray(d.rows)||d.rows.length>10000)throw Error('Invalid K-SIS draft');
+ const seen=new Set(), ids=new Set();let flagged=0;
+ for(const r of d.rows){
+  if(!r||!Array.isArray(r.flags)||!['subject','kumon_id','first_name','last_name','st1','st2','enroll_date','st2_end_month'].every(k=>typeof r[k]==='string'&&r[k].length<=300))throw Error('Invalid draft row');
+  const key=r.kumon_id+'|'+r.subject;
+  if(r.flags.length||!/^\d{13}$/.test(r.kumon_id)||seen.has(key))flagged++;
+  if(/^\d{13}$/.test(r.kumon_id))ids.add(r.kumon_id);
+  seen.add(key);
+ }
+ return {rows:d.rows.length,expected:d.expected,countMatches:d.rows.length===d.expected,flagged,candidateIds:ids.size};
+}
+export function newestFirst(a,b){return String(b.invoice_date??b.payment_date??b.credit_date??'').localeCompare(String(a.invoice_date??a.payment_date??a.credit_date??''));}
