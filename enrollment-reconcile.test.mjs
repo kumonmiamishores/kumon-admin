@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {matchStudents,compareEnrollment} from './enrollment-reconcile.mjs';
+const f={student:{first:'Example',last:'Student',dob:'01/02/2015',subjects:['M']},parents:[{name:'Example Parent',phone:'3055550100',email:'new@example.invalid',relationship:'Mother',address:{line1:'123 Example'}}]};
+const st={id:'a',first_name:'Example',last_name:'Student',date_of_birth:'2015-01-02',subjects:['M','R'],active:true};
+const cs=[{full_name:'Example Parent',phone:'+1 (305) 555-0100',email:'old@example.invalid',relationship:'Mother',active:true}];
+assert.equal(matchStudents(f,[st])[0].strong,true);
+assert.equal(matchStudents(f,[{...st,date_of_birth:'2015-01-03'}])[0].strong,false);
+assert.equal(matchStudents(f,[{...st,retired_duplicate_of:'b'}]).length,0);
+assert.equal(matchStudents(f,[st,{...st,id:'b'}]).length,2);
+const a=compareEnrollment(f,st,cs);assert.equal(a.find(x=>x.label.startsWith('Phone')).status,'Match');assert.equal(a.find(x=>x.label.startsWith('Email')).status,'Discrepancy');assert.equal(a.find(x=>x.label==='Subjects').status,'Preserve / review separately');assert.equal(a.find(x=>x.label==='Pickup authorization').status,'Preserve / review separately');assert.equal(a.find(x=>x.label==='Billing relationship').status,'Preserve / review separately');assert.equal(compareEnrollment(f,st,[]).find(x=>x.label.startsWith('Phone')).status,'Missing in eKMS');
+console.log('PASS 10 enrollment reconciliation assertions');
