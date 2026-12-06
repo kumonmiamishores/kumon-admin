@@ -1,0 +1,18 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const stubs={inventoryOpen:{},inventoryBack:{}},ctx={console,Date,Math,Set,Error,$:id=>stubs[id],staffActive:true};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(__dirname+'/inventory.js','utf8'),ctx);
+const test=(name,expr,expected)=>{assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext(expr,ctx))),expected);console.log('PASS',name)};
+test('tablet label',"inventoryLabel({kind:'tablet',number:1})",'T-01');
+test('book label',"inventoryLabel({kind:'book',number:1})",'B-0001');
+test('pencil label',"inventoryLabel({kind:'pencil',number:7})",'P-07');
+test('overdue',"inventoryStatus({loan_id:'x',due_date:'2026-12-05'},'2026-12-06')",'Overdue');
+test('due today',"inventoryStatus({loan_id:'x',due_date:'2026-12-06'},'2026-12-06')",'Due soon');
+test('three days',"inventoryStatus({loan_id:'x',due_date:'2026-12-09'},'2026-12-06')",'Due soon');
+test('four days',"inventoryStatus({loan_id:'x',due_date:'2026-12-10'},'2026-12-06')",'On loan');
+test('lost',"inventoryStatus({state:'lost'},'2026-12-06')",'Lost');
+test('returned usable',"inventoryStatus({state:'available'},'2026-12-06')",'Available');
+test('inactive student escalated',"inventoryTaskProjection({today:'2026-12-06',items:[{id:'a',kind:'book',number:1,loan_id:'x',student_active:false,due_date:'2026-12-20'}]})[0].assigned_to",'Instructor');
+test('overdue assistant task',"inventoryTaskProjection({today:'2026-12-06',items:[{id:'a',kind:'tablet',number:1,loan_id:'x',student_active:true,due_date:'2026-12-05'}]})[0].assigned_to",'Assistant');
+test('returned task disappears',"inventoryTaskProjection({today:'2026-12-06',items:[{id:'a',kind:'pencil',number:1,state:'available'}]}).length",0);
+test('barcode patterns valid',"Object.values(inventoryCode39).every(p=>p.length===9&&p.split('w').length===4)",true);
