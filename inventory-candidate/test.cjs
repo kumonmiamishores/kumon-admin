@@ -16,3 +16,16 @@ test('inactive student escalated',"inventoryTaskProjection({today:'2026-12-06',i
 test('overdue assistant task',"inventoryTaskProjection({today:'2026-12-06',items:[{id:'a',kind:'tablet',number:1,loan_id:'x',student_active:true,due_date:'2026-12-05'}]})[0].assigned_to",'Assistant');
 test('returned task disappears',"inventoryTaskProjection({today:'2026-12-06',items:[{id:'a',kind:'pencil',number:1,state:'available'}]}).length",0);
 test('barcode patterns valid',"Object.values(inventoryCode39).every(p=>p.length===9&&p.split('w').length===4)",true);
+test('ISBN-10 conversion',"inventoryISBN('0-14-032872-6')",'9780140328721');
+test('ISBN-13 valid',"inventoryISBN('9780140328721')",'9780140328721');
+test('ISBN invalid check digit',"inventoryISBN('9780140328722')",null);
+test('non-ISBN UPC rejected',"inventoryISBN('123456789012')",null);
+test('ISBN X check digit',"inventoryISBN('080442957X')",'9780804429573');
+(async()=>{
+ ctx.URL=URL;ctx.AbortController=AbortController;ctx.setTimeout=setTimeout;ctx.clearTimeout=clearTimeout;
+ let calls=0;ctx.client={rpc:async (_,{p_payload})=>({data:p_payload.isbn==='9780804429573'?{title:'Local copy',author:'Local author',shelf:'A1'}:null})};
+ ctx.fetch=async(url,options)=>{calls++;assert.equal(url.searchParams.get('q'),'isbn:9780140328721');assert.equal(options.credentials,'omit');assert.equal(options.referrerPolicy,'no-referrer');return {ok:true,json:async()=>({docs:[{title:'Fantastic Mr. Fox',author_name:['Roald Dahl'],isbn:['9780140328721']}]})}};
+ assert.equal((await vm.runInContext("inventoryBookLookup('9780804429573')",ctx)).title,'Local copy');assert.equal(calls,0);console.log('PASS local catalog first');
+ assert.equal((await vm.runInContext("inventoryBookLookup('9780140328721')",ctx)).author,'Roald Dahl');assert.equal(calls,1);console.log('PASS external metadata and privacy');
+ await vm.runInContext("inventoryBookLookup('9780140328721')",ctx);assert.equal(calls,1);console.log('PASS metadata cache');
+})().catch(e=>{console.error(e);process.exitCode=1});
