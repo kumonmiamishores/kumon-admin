@@ -21,7 +21,7 @@ async function loadInventoryTasks(gen){
  inventoryTasks=[];try{const v=await inventoryRPC('list');if(gen!==taskEpoch||!staffActive)return;inventoryTasks=inventoryTaskProjection(v);renderTaskList();}
  catch{if(gen===taskEpoch&&staffActive){renderTaskList();$('taskListRows')?.insertAdjacentHTML('beforeend','<p class="muted">Inventory tasks unavailable — refresh. No completion inferred.</p>');}}
 }
-function inventoryClear(){inventoryEpoch++;inventorySnapshot=null;inventoryTasks=[];const root=$('inventoryMount');if(root)root.replaceChildren();document.querySelectorAll('[data-inventory-dialog]').forEach(d=>d.remove());}
+function inventoryClear(){inventoryEpoch++;inventorySnapshot=null;inventoryTasks=[];inventoryISBNCache.clear();const root=$('inventoryMount');if(root)root.replaceChildren();document.querySelectorAll('[data-inventory-dialog]').forEach(d=>d.remove());}
 function inventoryElement(tag,text,attrs={}){
  const el=document.createElement(tag);if(text!==undefined)el.textContent=text;for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);return el;
 }
@@ -33,12 +33,50 @@ async function inventoryMutation(action,payload,status,dialog){
  if(inventoryBusy)return;inventoryBusy=true;dialog.querySelectorAll('button').forEach(b=>b.disabled=true);
  try{await inventoryRPC(action,payload);dialog.close();await loadInventory();}catch(e){status.textContent=e.message;}finally{inventoryBusy=false;dialog.querySelectorAll('button').forEach(b=>b.disabled=false);if(inventorySnapshot)renderInventory();}
 }
-function inventoryAdd(){
+// ISBN-10 is converted to canonical ISBN-13; reject non-ISBN retail barcodes.
+function inventoryISBN(raw){
+ const n=String(raw||'').trim().toUpperCase().replace(/^ISBN(?:-1[03])?\s*:?\s*/,'').replace(/[\s-]/g,'');
+ if(/^\d{9}[\dX]$/.test(n)){
+  if([...n].reduce((sum,c,i)=>sum+(c==='X'?10:Number(c))*(10-i),0)%11!==0)return null;
+  const b='978'+n.slice(0,9);return b+((10-[...b].reduce((sum,c,i)=>sum+Number(c)*(i%2?3:1),0)%10)%10);
+ }
+ if(!/^97[89]\d{10}$/.test(n))return null;
+ return [...n].reduce((sum,c,i)=>sum+Number(c)*(i%2?3:1),0)%10===0?n:null;
+}
+let inventoryISBNCache=new Map(),inventoryLastLookup=0;
+async function inventoryBookLookup(isbn){
+ const local=await inventoryRPC('catalog_lookup',{isbn});
+ if(local?.title)return {...local,source:'Center catalog'};
+ if(inventoryISBNCache.has(isbn))return inventoryISBNCache.get(isbn);
+ const delay=Math.max(0,1100-(Date.now()-inventoryLastLookup));if(delay)await new Promise(r=>setTimeout(r,delay));inventoryLastLookup=Date.now();
+ const url=new URL('https://openlibrary.org/search.json');url.searchParams.set('q','isbn:'+isbn);url.searchParams.set('fields','title,author_name,isbn,publisher,publish_year');url.searchParams.set('limit','5');
+ const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),10000);
+ try{
+  // Only the public ISBN is sent; never student, staff, loan, or authentication data.
+  const response=await fetch(url,{signal:abort.signal,credentials:'omit',referrerPolicy:'no-referrer'});if(!response.ok)throw Error('Book lookup unavailable; enter details manually.');
+  const data=await response.json();const hit=(data.docs||[]).find(d=>Array.isArray(d.isbn)&&d.isbn.some(x=>inventoryISBN(x)===isbn));
+  const result=hit?.title?{title:String(hit.title).slice(0,300),author:(hit.author_name||[]).join(', ').slice(0,500),source:'Open Library — verify title and edition'}:null;
+  if(result)inventoryISBNCache.set(isbn,result);return result;
+ }finally{clearTimeout(timeout);}
+}
+function inventoryAdd(initialKind='tablet'){
  inventoryDialog('Register physical inventory',(form,status,dialog)=>{
- const [k,kind]=inventorySelect('Type',[['tablet','Tablet'],['pencil','Electronic pencil'],['book','Book']]);const [q,qty]=inventoryInput('Number of copies','number','1');qty.min=1;qty.max=100;const [n,num]=inventoryInput('First label number (optional)','number');num.min=1;
- const [t,title]=inventoryInput('Book title'),[i,isbn]=inventoryInput('ISBN (scan or type)'),[a,author]=inventoryInput('Author'),[s,shelf]=inventoryInput('Shelf / location'),[z,serial]=inventoryInput('Serial (optional; single item)');
- const sync=()=>{for(const el of [t,i,a,s])el.hidden=kind.value!=='book';z.hidden=kind.value==='book';};kind.onchange=sync;sync();
- form.append(k,q,n,t,i,a,s,z,inventoryButton('Register',()=>inventoryMutation('add',{kind:kind.value,quantity:Number(qty.value),...(num.value?{number:Number(num.value)}:{}),title:title.value,isbn:isbn.value,author:author.value,shelf:shelf.value,serial:serial.value},status,dialog)));
+ const [k,kind]=inventorySelect('Type',[['tablet','Tablet'],['pencil','Electronic pencil'],['book','Book']]);kind.value=initialKind;
+ const [q,qty]=inventoryInput('Number of copies','number','1');qty.min=1;qty.max=100;const [n,num]=inventoryInput('First label number (optional)','number');num.min=1;
+ const [t,title]=inventoryInput('Book title'),[i,isbn]=inventoryInput('ISBN — scan or type, then Enter'),[a,author]=inventoryInput('Author'),[s,shelf]=inventoryInput('Shelf / location'),[z,serial]=inventoryInput('Serial (optional; single item)');
+ let lookupEpoch=0,lookupBusy=false;
+ const result=inventoryElement('p','Scan the publisher barcode or enter its ISBN. Review the title before registering.',{role:'status'});
+ const register=inventoryButton('Register copies',()=>{if(lookupBusy)return;const normalized=isbn.value.trim()?inventoryISBN(isbn.value):null;if(kind.value==='book'&&isbn.value.trim()&&!normalized){result.textContent='Invalid ISBN. Correct it or clear the field for a book without ISBN.';return;}void inventoryMutation('add',{kind:kind.value,quantity:Number(qty.value),...(num.value?{number:Number(num.value)}:{}),title:title.value,isbn:normalized||'',author:author.value,shelf:shelf.value,serial:serial.value},status,dialog);});
+ const lookup=async()=>{const code=inventoryISBN(isbn.value);if(!code){result.textContent='Invalid ISBN-10 or ISBN-13. Enter a valid publisher barcode.';return;}isbn.value=code;const gen=++lookupEpoch;lookupBusy=true;register.disabled=true;find.disabled=true;result.textContent='Looking up '+code+'…';
+ try{const hit=await inventoryBookLookup(code);if(gen!==lookupEpoch||!dialog.open||!staffActive)return;if(hit){title.value=hit.title;author.value=hit.author||'';if(hit.shelf)shelf.value=hit.shelf;result.textContent=hit.source+'. Confirm the printed title, then enter the copy count.';qty.focus();}else{result.textContent='No matching ISBN found. Enter title and author manually.';title.focus();}}
+ catch(e){if(gen===lookupEpoch)result.textContent='Lookup unavailable. Enter title and author manually.';}
+ finally{if(gen===lookupEpoch){lookupBusy=false;register.disabled=false;find.disabled=false;}}
+ };
+ const find=inventoryButton('Find book by ISBN',lookup);
+ isbn.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();if(!lookupBusy)void lookup();}});
+ isbn.addEventListener('input',()=>{lookupEpoch++;lookupBusy=false;register.disabled=false;find.disabled=false;title.value='';author.value='';shelf.value='';result.textContent='Scan or enter ISBN, then look up.';});
+ const sync=()=>{lookupEpoch++;lookupBusy=false;register.disabled=false;find.disabled=false;for(const el of [t,i,a,s,find,result])el.hidden=kind.value!=='book';z.hidden=kind.value==='book';};kind.onchange=sync;sync();
+ form.append(k,i,find,result,t,a,s,q,n,z,register);if(initialKind==='book')setTimeout(()=>isbn.focus(),0);
  });
 }
 function inventoryIssue(initial){
@@ -66,7 +104,7 @@ async function inventoryHistory(a){
 }
 function renderInventory(){
  const root=$('inventoryMount'),snap=inventorySnapshot;if(!root||!snap||!staffActive)return;root.replaceChildren();
- const toolbar=inventoryElement('div',undefined,{class:'flex'});toolbar.append(inventoryButton('Refresh',loadInventory),inventoryButton('Issue items',()=>inventoryIssue()));if(snap.can_manage)toolbar.append(inventoryButton('Register inventory',inventoryAdd),inventoryButton('Print labels',inventoryPrintLabels));root.append(toolbar);
+ const toolbar=inventoryElement('div',undefined,{class:'flex'});toolbar.append(inventoryButton('Refresh',loadInventory),inventoryButton('Issue items',()=>inventoryIssue()));if(snap.can_manage)toolbar.append(inventoryButton('Register inventory',()=>inventoryAdd()),inventoryButton('Scan ISBN / Add books',()=>inventoryAdd('book')),inventoryButton('Print labels',inventoryPrintLabels));root.append(toolbar);
  const summary=inventoryElement('p');summary.textContent=['tablet','pencil','book'].map(k=>{const items=snap.items.filter(a=>a.kind===k);return k+': '+items.filter(a=>a.state==='available'&&!a.loan_id).length+' available / '+items.length+' registered';}).join(' · ');root.append(summary);
  const [w,search]=inventoryInput('Find label, title or borrower','search');const [z,filter]=inventorySelect('Show',[['all','All items'],['loan','Outstanding loans'],['overdue','Overdue'],['available','Available'],['exception','Lost / repair / retired']]);root.append(w,z);
  const board=inventoryElement('div',undefined,{class:'board'});root.append(board);
