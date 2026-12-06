@@ -760,12 +760,12 @@ function associationLookupMessage(code){
 function associationInvoiceNameMatches(value,first,last){
  const normal=v=>typeof v==='string'?v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' '):'';
  const names=[normal(first+' '+last),normal(last+', '+first)],v=normal(value);
- return names.includes(v)||names.includes(v.replace(/(?:\s+[–—-]\s+|\s*:\s*)(?:m|r|efl|math|reading)(?:\s*[/+,;&]\s*(?:m|r|efl|math|reading))*$/i,''));
+ return names.includes(v)||names.includes(v.replace(/(?:(?:\s+[–—-]\s+|\s*:\s*)(?:m|r|efl|math|reading)(?:\s*[/+,;&]\s*(?:m|r|efl|math|reading))*|\s+(?:m|r|efl|math|reading)(?:\s*[/+&]\s*(?:m|r|efl|math|reading))+)$/i,''));
 }
 function associationReviewNameMatches(value,first,last){
  if(associationInvoiceNameMatches(value,first,last))return true;
  const normalize=v=>String(v||'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
- const n=normalize(first+' '+last),v=normalize(value).replace(/(?:\s+[–—-]\s+|\s*:\s*)(?:m|r|efl|math|reading)(?:\s*[/+,;&]\s*(?:m|r|efl|math|reading))*$/i,'');
+ const n=normalize(first+' '+last),v=normalize(value).replace(/(?:(?:\s+[–—-]\s+|\s*:\s*)(?:m|r|efl|math|reading)(?:\s*[/+,;&]\s*(?:m|r|efl|math|reading))*|\s+(?:m|r|efl|math|reading)(?:\s*[/+&]\s*(?:m|r|efl|math|reading))+)$/i,'');
  return !!first&&!!last&&v.startsWith(n+' ')&&/^[\p{L}][\p{L}'’-]*$/u.test(v.slice(n.length+1));
 }
 function associationEvidenceLabel(e){
