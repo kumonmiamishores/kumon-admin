@@ -33,6 +33,22 @@ alter table ekms_inventory.assets enable row level security;
 alter table ekms_inventory.loans enable row level security;
 alter table ekms_inventory.events enable row level security;
 revoke all on all tables in schema ekms_inventory from public, anon, authenticated;
+create function ekms_inventory.canonical_isbn(raw text) returns text
+language plpgsql immutable set search_path='' as $$
+declare n text:=regexp_replace(upper(coalesce(raw,'')),'[[:space:]-]','','g'); i integer; total integer:=0; b text;
+begin
+ if n ~ '^[0-9]{9}[0-9X]$' then
+ for i in 1..10 loop total:=total+(case when substr(n,i,1)='X' then 10 else substr(n,i,1)::integer end)*(11-i); end loop;
+ if total%11<>0 then return null; end if;
+ b:='978'||substr(n,1,9); total:=0;
+ for i in 1..12 loop total:=total+substr(b,i,1)::integer*(case when i%2=0 then 3 else 1 end); end loop;
+ return b||((10-total%10)%10)::text;
+ end if;
+ if n !~ '^97[89][0-9]{10}$' then return null; end if;
+ for i in 1..13 loop total:=total+substr(n,i,1)::integer*(case when i%2=0 then 3 else 1 end); end loop;
+ if total%10<>0 then return null; end if; return n;
+end $$;
+revoke all on function ekms_inventory.canonical_isbn(text) from public,anon,authenticated;
 create function ekms_inventory.run(p_action text,p_payload jsonb default '{}'::jsonb) returns jsonb
 language plpgsql security definer set search_path='' as $$
 declare
@@ -42,7 +58,12 @@ declare
 begin
  select role into role_name from public.staff_profiles where user_id=actor and active;
  if actor is null or role_name is null or role_name not in ('owner','instructor','main_assistant','front_desk') then raise exception 'Staff access required'; end if;
- if p_action='list' then
+ if p_action='catalog_lookup' then
+ if role_name not in ('owner','instructor','main_assistant') then raise exception 'Inventory manager required'; end if;
+ isbn:=ekms_inventory.canonical_isbn(p_payload->>'isbn');
+ if isbn is null then raise exception 'Invalid ISBN'; end if;
+ return (select jsonb_build_object('isbn',c.isbn,'title',c.title,'author',c.author,'shelf',c.shelf) from ekms_inventory.catalog c where c.isbn=run.isbn);
+ elsif p_action='list' then
  return jsonb_build_object('today',today,'can_manage',role_name in ('owner','instructor','main_assistant'),
  'students',(select coalesce(jsonb_agg(jsonb_build_object('id',s.id,'name',s.last_name||', '||s.first_name) order by s.last_name,s.first_name),'[]') from public.students s where s.active and s.retired_duplicate_of is null),
  'items',(select coalesce(jsonb_agg(to_jsonb(v) order by v.kind,v.number),'[]') from (
@@ -65,8 +86,8 @@ begin
  if kind is null or kind not in ('tablet','pencil','book') or qty not between 1 and 100 then raise exception 'Invalid inventory type or quantity'; end if;
  perform pg_advisory_xact_lock(hashtext('ekms_inventory_add'),hashtext(kind));
  if kind='book' then
- t:=nullif(trim(p_payload->>'title'),''); isbn:=nullif(regexp_replace(upper(coalesce(p_payload->>'isbn','')),'[^0-9X]','','g'),'');
- if isbn is not null and length(isbn) not in (10,13) then raise exception 'ISBN must have 10 or 13 characters'; end if;
+ t:=nullif(trim(p_payload->>'title'),''); isbn:=ekms_inventory.canonical_isbn(p_payload->>'isbn');
+ if nullif(trim(p_payload->>'isbn'),'') is not null and isbn is null then raise exception 'Invalid ISBN'; end if;
  if isbn is not null then select id into cid from ekms_inventory.catalog c where c.isbn=run.isbn; end if;
  if cid is null then
  if t is null then raise exception 'Book title required'; end if;
