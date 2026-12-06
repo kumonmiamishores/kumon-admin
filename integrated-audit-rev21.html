@@ -720,7 +720,7 @@ async function loadAuditProgress(){
 function openAuditStudent(st){associationQueueView.search=studentName(st);associationQueueView.filter='all';setView('tuition',false);return mountAssociationQueue();}
 async function mountAssociationQueue(){
  saveAssociationRoute();
- rememberRoute(()=>{setView('tuition',false);mountAssociationQueue();});
+ rememberRoute(()=>{associationQueueView.includeInactive=false;associationQueueView.filter='pending';associationQueueView.search='';setView('tuition',false);mountAssociationQueue();});
  const ui=auditShell('Student & Family Audit — QuickBooks Billing Links',['Billing customer','Student','Kumon ID','Status','K-SIS identity','QBO link / evidence','Confirm','Next action','Enrollment','Tuition','Recurring','Deposit','Contacts & pickup','Pickup','Progress'],'Loading recorded associations…'),epoch=restoredEpoch;ui.mount.prepend(auditHubButton('Back to audits',()=>setView('audits')));
  let r;try{r=await boundedAuditRead(client.rpc('h49_association_queue'));}catch{r={error:true};}if(epoch!==restoredEpoch||!staffActive)return;
  if(r.error||!Array.isArray(r.data)){ui.status.textContent='Family associations could not be loaded.';const retry=ui.make('button','Retry');retry.onclick=mountAssociationQueue;ui.mount.append(retry);return;}
@@ -2439,28 +2439,34 @@ function auditHubButton(label,fn){const b=document.createElement('button');b.typ
 async function mountAuditHub(){
  const root=$('auditHubMount');if(!staffActive||!root)return;const g=++auditHubEpoch;
  root.replaceChildren();const make=(tag,t)=>{const e=document.createElement(tag);if(t)e.textContent=t;return e;};
- root.append(make('h2','Audits & Verification'),make('p','Population-level checks and saved verification progress. Routine operational work and individual confirmed exceptions belong in the To-Do List.'));
+ root.append(make('h2','Audits & Verification'),make('p','Active-family readiness comes first. Historical accounts remain a separate, nonblocking audit unless they affect current students or future billing. Individual confirmed exceptions belong in the To-Do List.'));
  const status=make('p','Retrieving current saved audit progress…');status.setAttribute('role','status');root.append(status);
  const card=(title,desc,fn)=>{const sec=make('section');sec.append(make('h3',title),make('p',desc));if(fn)sec.append(auditHubButton('Open worksheet',fn));root.append(sec);return sec;};
- const family=card('Student & Family Audit','Recorded identities and billing associations. Verified records are preserved.',()=>{setView('tuition',false);mountAssociationQueue();});
+ const family=card('Student & Family Audit','Active students first: recorded identities and billing associations. Verified records are preserved.',()=>{setView('tuition',false);mountAssociationQueue();});
  const ksis=card('K-SIS Reconciliation','Upload or resume a saved comparison; review actual discrepancies.',()=>$('ksisOpen').click());
  const recurring=card('Recurring Transactions Audit','Center-wide B12 template inventory and review findings. Administrator MFA required.',financialRole()?()=>openB12Audit():null);
- card('Security Deposit Audit','Review family invoices, payments, credits and recurring deposit references. Historical liability ledger comparison remains pending.',financialRole()?()=>openDepositAudit():null);
+ card('Security Deposit Audit','Review family invoices, payments, credits and recurring deposit references. Historical liability exceptions are separate; prioritize active-family deposit evidence.',financialRole()?()=>openDepositAudit():null);
  card('Center Inventory Audit','Separate inventory development branch; not active in this release.',null);
- const f=make('p','Progress not retrieved'),k=make('p','Progress not retrieved'),r=make('p','Progress not retrieved');family.append(f);ksis.append(k);recurring.append(r);
+ const historical=card('Historical account cleanup','Former students and legacy deposit discrepancies; not an operational release gate unless a current family or future billing is affected.',()=>openAuditWorkQueue('inactive-billing'));const f=make('p','Progress not retrieved'),k=make('p','Progress not retrieved'),r=make('p','Progress not retrieved');family.append(f);ksis.append(k);recurring.append(r);
  try{const [a,b]=await Promise.allSettled([boundedAuditRead(client.rpc('h49_association_queue')),boundedAuditRead(client.rpc('h49_audit_recurring_progress'))]);if(g!==auditHubEpoch||!staffActive||!root.isConnected||root.closest('.app-view').classList.contains('hidden')||root.hidden||taskDesk!=='Audits')return;
  if(a.status!=='fulfilled'||a.value.error||!Array.isArray(a.value.data))throw Error('Saved association progress unavailable');
  const rows=a.value.data,active=rows.filter(x=>x.attendance_active===true),inactive=rows.filter(x=>x.attendance_active===false);
  f.textContent=rows.filter(x=>x.association_verified===true).length+' verified billing links / '+rows.length+' records · '+active.filter(x=>x.association_verified!==true).length+' active pending · '+inactive.filter(x=>x.association_verified!==true).length+' inactive pending';
  k.textContent=active.filter(x=>x.identity_verified===true).length+' active student identities verified / '+active.length+' active records. Report discrepancies are not inferred.';
  if(b.status==='fulfilled'&&!b.value.error&&Array.isArray(b.value.data)){const verified=new Set(b.value.data.filter(x=>x.decision==='confirmed').map(x=>x.student_id));r.textContent=active.filter(x=>x.association_verified===true&&verified.has(x.student_id)).length+' active students with saved recurring confirmation; center-wide template audit separate.';}else r.textContent='Saved recurring progress unavailable.';
- status.textContent='Saved verification progress loaded. No accounting changes.';
+ status.textContent=active.length+' active students · '+inactive.length+' inactive · '+(rows.length-active.length-inactive.length)+' unknown status. Active billing/identity/recurring counts are independent; tuition, funding and deposits still require evidence. No overall readiness approval inferred.';
  }catch(e){if(g===auditHubEpoch&&staffActive)status.textContent=e.message+'; no completion inferred.';}
+}
+async function sendActiveAuditScope(frame){
+ const actor=$('identity').textContent;try{const [a,b]=await Promise.all([boundedAuditRead(client.rpc('h49_association_queue')),boundedAuditRead(client.rpc('h49_roster_accounting_summary'))]);if(!financialRole()||!frame.isConnected||$('identity').textContent!==actor||a.error||b.error||!Array.isArray(a.data)||!Array.isArray(b.data))return;
+ const active=a.data.filter(x=>x.attendance_active===true),activeIDs=new Set(active.filter(x=>x.association_verified===true).map(x=>x.student_id));const ids=new Set();for(const r of b.data)if(r.verified===true&&activeIDs.has(r.student_id))for(const id of [r.parent_customer_id,r.student_customer_id])if(/^\d{1,30}$/.test(String(id)))ids.add(String(id));
+ frame.contentWindow.postMessage({type:'ekms-active-audit-scope',ids:[...ids],active:active.length,verified:activeIDs.size},location.origin);
+ }catch{/* no scope is safer than treating missing data as inactive */}
 }
 function openB12Audit(){
  if(!financialRole())return;setView('tuition',false);const ui=auditShell('Recurring Transactions Audit',[],'Consolidated center-wide template inventory; separate administrator MFA. No accounting changes.');ui.table.remove();updateModuleNavigation('audits');
  if(location.origin!=='https://kumonmiamishores.github.io'){ui.status.textContent='Use the approved HTTPS site for live B12 evidence.';return;}
- const frame=ui.make('iframe');frame.title='Secure recurring transaction audit';frame.src='./readonly-accounting.html#recurring-audit';frame.referrerPolicy='no-referrer';frame.style.width='100%';frame.style.minHeight='750px';frame.style.border='0';ui.mount.append(frame);const b=auditHubButton('Back to audits',()=>setView('audits'));ui.mount.prepend(b);rememberRoute(()=>openB12Audit());
+ const frame=ui.make('iframe');frame.title='Secure recurring transaction audit';frame.src='./readonly-accounting.html#recurring-audit';frame.referrerPolicy='no-referrer';frame.addEventListener('load',()=>void sendActiveAuditScope(frame));frame.style.width='100%';frame.style.minHeight='750px';frame.style.border='0';ui.mount.append(frame);const b=auditHubButton('Back to audits',()=>setView('audits'));ui.mount.prepend(b);rememberRoute(()=>openB12Audit());
 }
 
 
@@ -2468,10 +2474,12 @@ function openDepositAudit(){
  if(!financialRole())return;setView('tuition',false);const ui=auditShell('Security Deposit Audit',[],'Review supporting invoice evidence, including paid and closed invoices. Separate administrator MFA required. An invoice charge does not establish a held deposit.');ui.table.remove();updateModuleNavigation('audits');
  ui.mount.prepend(auditHubButton('Back to audits',()=>setView('audits')));
  if(location.origin!=='https://kumonmiamishores.github.io'){ui.status.textContent='Use the approved HTTPS site for live accounting evidence.';return;}
- const frame=ui.make('iframe');frame.title='Security deposit invoice evidence';frame.src='./readonly-accounting.html#security-deposits';frame.referrerPolicy='no-referrer';frame.style.width='100%';frame.style.minHeight='750px';frame.style.border='0';ui.mount.append(frame);rememberRoute(()=>openDepositAudit());
+ const frame=ui.make('iframe');frame.title='Security deposit invoice evidence';frame.src='./readonly-accounting.html#security-deposits';frame.referrerPolicy='no-referrer';frame.addEventListener('load',()=>void sendActiveAuditScope(frame));frame.style.width='100%';frame.style.minHeight='750px';frame.style.border='0';ui.mount.append(frame);rememberRoute(()=>openDepositAudit());
 }
 window.addEventListener('message',async e=>{
- if(e.origin!==location.origin||!financialRole()||e.data?.type!=='ekms-invoice-correction-draft')return;
+ if(e.origin!==location.origin||!financialRole())return;
+ if(e.data?.type==='ekms-active-audit-scope-request'){const frame=$('tuitionMount')?.querySelector('iframe');if(frame&&e.source===frame.contentWindow&&['#security-deposits','#recurring-audit'].some(h=>frame.getAttribute('src')==='./readonly-accounting.html'+h))void sendActiveAuditScope(frame);return;}
+ if(e.data?.type!=='ekms-invoice-correction-draft')return;
  const frame=$('tuitionMount')?.querySelector('iframe');if(!frame||e.source!==frame.contentWindow||!['#security-deposits','#recurring-audit','#reconciliation'].some(h=>frame.getAttribute('src')==='./readonly-accounting.html'+h))return;
  const p=e.data;if(typeof p.invoice_id!=='string'||!/^\d{1,30}$/.test(p.invoice_id)||typeof p.customer_id!=='string'||!/^\d{1,30}$/.test(p.customer_id)||typeof p.summary!=='string'||p.summary.length<10||p.summary.length>1500)return;
  if(!confirm('Prepare an internal invoice correction review task? No QuickBooks changes will be made.'))return;
