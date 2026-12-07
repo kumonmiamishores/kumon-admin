@@ -1,0 +1,8 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createPrivateScanner} from './private-scanner.mjs';import {webcrypto} from 'node:crypto';globalThis.crypto??=webcrypto;
+const bytes=new TextEncoder().encode('%PDF-1.4\n%%EOF');
+const config={url:'https://scanner.invalid/scan',token:'synthetic-token'};
+const verdict=(opts,extra={})=>new Response(JSON.stringify({decision:'clean',sha256:opts.headers['X-Content-SHA256'],pdf_valid:true,malware_scan_complete:true,policy_scan_complete:true,engine_version:'test',...extra}),{headers:{'content-type':'application/json'}});
+test('missing configuration fails closed',async()=>assert.equal(await createPrivateScanner()(bytes),false));
+test('HTTPS and no redirect',async()=>{assert.equal(await createPrivateScanner({...config,url:'http://scanner.invalid'})(bytes),false);assert.equal(await createPrivateScanner({...config,fetcher:async(u,o)=>{assert.equal(o.redirect,'error');assert.deepEqual(o.body,bytes);assert.equal(o.headers['Authorization'],'Bearer synthetic-token');return verdict(o)}})(bytes),true)});
+for(const [key,value] of [['sha256','wrong'],['decision','infected'],['pdf_valid',false],['malware_scan_complete',false],['policy_scan_complete',false],['engine_version','']])test('rejects '+key,async()=>assert.equal(await createPrivateScanner({...config,fetcher:async(u,o)=>verdict(o,{[key]:value})})(bytes),false));
+test('timeout and network error fail closed',async()=>{assert.equal(await createPrivateScanner({...config,timeoutMs:5,fetcher:()=>new Promise(()=>{})})(bytes),false);assert.equal(await createPrivateScanner({...config,fetcher:async()=>{throw Error('network')}})(bytes),false)});
