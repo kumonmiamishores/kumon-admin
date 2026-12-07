@@ -34,4 +34,23 @@ begin
 end $$;
 revoke all on function public.ekms_vault_consume_scan_nonce(uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated;
 grant execute on function public.ekms_vault_consume_scan_nonce(uuid,uuid,uuid,uuid,text,text) to service_role;
+-- Challenge issuance and public-key lookup are restricted to the authenticated server adapter.
+create function public.ekms_vault_issue_scan_nonce(p_device uuid,p_actor uuid,p_request uuid,p_kind text)
+returns uuid language plpgsql security definer set search_path='' as $$
+declare result uuid;
+begin
+ insert into ekms_document_vault.intake_nonces(device_id,actor_id,request_id,kind)
+ select d.id,p_actor,p_request,p_kind from ekms_document_vault.intake_devices d
+ where d.id=p_device and d.active and p_kind=any(d.allowed_kinds)
+ and exists(select 1 from public.staff_profiles s where s.user_id=p_actor and s.active and (s.role='owner' or (s.role='instructor' and p_kind<>'direct_debit')))
+ returning nonce into result;
+ return result;
+end $$;
+create function public.ekms_vault_scan_device(p_device uuid)
+returns jsonb language sql stable security definer set search_path='' as $$
+ select jsonb_build_object('active',d.active,'kinds',d.allowed_kinds,'public_key',d.public_key)
+ from ekms_document_vault.intake_devices d where d.id=p_device
+$$;
+revoke all on function public.ekms_vault_issue_scan_nonce(uuid,uuid,uuid,text),public.ekms_vault_scan_device(uuid) from public,anon,authenticated;
+grant execute on function public.ekms_vault_issue_scan_nonce(uuid,uuid,uuid,text),public.ekms_vault_scan_device(uuid) to service_role;
 commit;
