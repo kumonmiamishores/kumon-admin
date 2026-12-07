@@ -11,6 +11,7 @@ export function createVaultClient({client,endpoint,enabled=false,fetcher=fetch})
   return r;
  };
  return {
+  async challenge(device_id,request_id,kind){const r=await request({action:'scan_challenge',device_id,request_id,kind}),x=await r.json();if(x.device_id!==device_id||x.request_id!==request_id||x.kind!==kind||typeof x.nonce!=='string')throw Error('Invalid station challenge');return x},
   async upload(file,metadata){const r=await request(file,metadata),x=await r.json();if(x?.permission_granted!==false||x.status!=='pending_review'||typeof x.id!=='string')throw Error('Invalid registration response');return x},
   async list(student_id,kind){const r=await request({action:'list',student_id,kind}),x=await r.json();if(!Array.isArray(x.documents))throw Error('Invalid response');return x.documents},
   async retrieve(student_id,kind,document_id){const r=await request({action:'retrieve',student_id,kind,document_id});if(r.headers.get('content-type')!=='application/pdf')throw Error('Invalid response');return r.blob()}
