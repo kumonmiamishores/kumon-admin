@@ -10,3 +10,5 @@ test('pickup does not grant other rights',()=>assert.deepEqual(contactPermission
 test('suspension red',()=>assert.equal(permissionTone('suspended'),'red'));
 
 test('optional decline resolved visually; operational decline distinct',()=>{assert.equal(permissionTone('declined','optional'),'gray');assert.equal(permissionTone('declined','operational'),'red');});
+test('malformed or ambiguous authorization evidence never falls back to a grant',()=>{for(const bad of [e(2,'revoked',{effective_on:'2026-02-30'}),e(2,'unknown'),e(2,'granted',{expires_on:'2025-01-01'}),e(1,'revoked'),e(Number.MAX_SAFE_INTEGER+1,'revoked')])assert.equal(currentPermission([e(1,'granted'),bad],'pickup','c1',today).state,'review_required');assert.equal(currentPermission(null,'pickup','c1',today).state,'review_required');assert.equal(permissionTone('review_required'),'amber')});
+test('large exact string event identifiers are ordered without numeric rounding',()=>{assert.equal(currentPermission([e('9007199254740992','granted'),e('9007199254740993','revoked')],'pickup','c1',today).state,'revoked')});
