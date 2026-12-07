@@ -16,10 +16,11 @@ export function auditRecurringSummary(active,rows){
 }
 export function auditActiveScope(associations,accounting){
  const p=auditPopulation(associations);if(!p||!Array.isArray(accounting))return null;
+ const index=auditUniqueRows(accounting);if(!index)return null;
  const ids=new Set(),verified=p.active.filter(x=>x.association_verified===true);let mapped=0;
- for(const row of verified){const links=accounting.filter(r=>r.student_id===row.student_id&&r.verified===true&&String(r.parent_customer_id)===String(row.parent_id));
-  if(links.length!==1||!/^\d{1,30}$/.test(String(links[0].parent_customer_id)))continue;
-  mapped++;for(const id of [links[0].parent_customer_id,links[0].student_customer_id])if(/^\d{1,30}$/.test(String(id)))ids.add(String(id));}
+ for(const row of verified){const link=index.unique.get(row.student_id);
+  if(!link||link.verified!==true||String(link.parent_customer_id)!==String(row.parent_id)||!/^\d{1,30}$/.test(String(link.parent_customer_id)))continue;
+  mapped++;for(const id of [link.parent_customer_id,link.student_customer_id])if(/^\d{1,30}$/.test(String(id)))ids.add(String(id));}
  return {ids:[...ids],active:p.active.length,verified:verified.length,mapped,unknown:p.unknown.length};
 }
 
