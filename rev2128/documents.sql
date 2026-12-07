@@ -31,13 +31,14 @@ insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
 values('ekms-student-documents','ekms-student-documents',false,20000000,array['application/pdf']);
 create policy student_documents_read on storage.objects for select to authenticated
  using(bucket_id='ekms-student-documents' and public.has_staff_role(array['owner','instructor']));
-create policy student_documents_upload on storage.objects for insert to authenticated
- with check(bucket_id='ekms-student-documents' and name ~ '^[0-9a-f-]{36}\.pdf$' and public.has_staff_role(array['owner','instructor']));
+-- No authenticated INSERT policy: original intake stays local until an authorized, server-owned upload/registration workflow is accepted.
 create function ekms_documents.run(p_action text,p_payload jsonb default '{}'::jsonb) returns jsonb
 language plpgsql security definer set search_path='' as $$
-declare v_actor uuid:=auth.uid(); v_student uuid; v_doc uuid; v_contact uuid; v_permission text; v_state text; v_kind text; v_path text; v_effective date; v_expires date; v_reason text;
+declare v_actor uuid:=auth.uid(); v_student uuid;
 begin
  if v_actor is null or not public.has_staff_role(array['owner','instructor']) then raise exception 'Instructor access required' using errcode='42501'; end if;
+ -- Explicit fail-closed gate: typed signer/date do not prove authority; no registration or authorization event until a separate reviewed migration.
+ if p_action is distinct from 'list' then raise exception 'Document mutations disabled pending authority and storage acceptance' using errcode='42501'; end if;
  if p_payload is null or octet_length(p_payload::text)>20000 then raise exception 'Invalid payload'; end if;
  v_student:=(p_payload->>'student_id')::uuid;
  if not exists(select 1 from public.students s where s.id=v_student and s.retired_duplicate_of is null) then raise exception 'Student unavailable'; end if;
@@ -47,27 +48,7 @@ begin
  'enrollment',coalesce((select jsonb_agg(jsonb_build_object('id',e.id,'filename',e.filename,'storage_path',e.digest||'.pdf','created_at',e.imported_at) order by e.imported_at desc) from ekms_enrollment_review.documents e where e.student_id=v_student),'[]'),
  'history',coalesce((select jsonb_agg(to_jsonb(a) order by a.effective_on desc,a.id desc) from ekms_documents.authorization_events a where a.student_id=v_student),'[]'),
  'contacts',coalesce((select jsonb_agg(jsonb_build_object('id',c.id,'name',c.full_name,'relationship',c.relationship,'active',c.active) order by c.full_name) from public.student_contacts c where c.student_id=v_student),'[]'));
- elsif p_action='register' then
- v_path:=p_payload->>'storage_path'; v_kind:=p_payload->>'kind';
- if not exists(select 1 from storage.objects o where o.bucket_id='ekms-student-documents' and o.name=v_path) then raise exception 'PDF unavailable'; end if;
- if v_path is null or v_path !~ '^[0-9a-f-]{36}\.pdf$' then raise exception 'Invalid path'; end if;
- insert into ekms_documents.documents(storage_path,filename,kind,form_version,signed_on,signer,created_by)
- values(v_path,p_payload->>'filename',v_kind,coalesce(nullif(p_payload->>'form_version',''),'Unspecified'),nullif(p_payload->>'signed_on','')::date,nullif(p_payload->>'signer',''),v_actor) returning id into v_doc;
- insert into ekms_documents.student_documents values(v_doc,v_student);
- return jsonb_build_object('id',v_doc);
- elsif p_action='event' then
- v_doc:=nullif(p_payload->>'document_id','')::uuid; v_contact:=nullif(p_payload->>'contact_id','')::uuid;
- v_permission:=p_payload->>'permission'; v_state:=p_payload->>'state'; v_effective:=coalesce(nullif(p_payload->>'effective_on','')::date,(now() at time zone 'America/New_York')::date);
- v_expires:=nullif(p_payload->>'expires_on','')::date; v_reason:=btrim(p_payload->>'reason');
- if v_reason is null or length(v_reason) not between 3 and 2000 then raise exception 'Review reason required';end if;
- if v_contact is not null and not exists(select 1 from public.student_contacts c where c.id=v_contact and c.student_id=v_student and (c.active or v_state in ('revoked','suspended'))) then raise exception 'Contact not eligible for this student';end if;
- if v_doc is not null and not exists(select 1 from ekms_documents.student_documents sd join ekms_documents.documents d on d.id=sd.document_id where sd.student_id=v_student and sd.document_id=v_doc and d.signed_on is not null and nullif(btrim(d.signer),'') is not null and (d.kind='enrollment' or d.kind='amendment' or (d.kind='revocation' and v_state='revoked') or (d.kind='pickup' and v_permission='pickup') or (d.kind='information' and v_permission in ('academic_information','financial_information')) or (d.kind='emergency' and v_permission='emergency') or (d.kind='departure' and v_permission='departure') or (d.kind='corporate_media' and v_permission='corporate_media') or (d.kind='center_media' and v_permission like 'center_%'))) then raise exception 'Signed compatible document required';end if;
- if v_state in ('revoked','suspended') then v_effective:=(now() at time zone 'America/New_York')::date; end if;
- perform pg_advisory_xact_lock(hashtextextended(v_student::text||':'||coalesce(v_contact::text,'')||':'||v_permission,0));
- insert into ekms_documents.authorization_events(student_id,contact_id,permission,state,document_id,effective_on,expires_on,actor,reason)
- values(v_student,v_contact,v_permission,v_state,v_doc,v_effective,v_expires,v_actor,v_reason);
- return jsonb_build_object('ok',true,'operational_change',false);
- else raise exception 'Unknown action'; end if;
+ end if;
 end $$;
 revoke all on function ekms_documents.run(text,jsonb) from public,anon,authenticated;
 grant usage on schema ekms_documents to authenticated;
