@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import ec,utils
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from workstation_agent import attest
 from scan import MAX
+from intake_folder import resolve_input,read_stable_pdf
 def b64(data):return base64.urlsafe_b64encode(data).decode('ascii').rstrip('=')
 def write_new(path,data):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -32,7 +33,7 @@ def engine_scan(data,executable):
     if result.returncode!=0 or before!=after or result.stdout.strip()!=b'stdin: OK':raise ValueError('Scanner rejected or unavailable')
     return {'clean':True,'sha256':hashlib.sha256(data).hexdigest(),'signature_date':stamp,'engine':before}
 def sign_envelope(pdf,challenge,key_path,password,scanner):
-    with open(pdf,'rb') as f:data=f.read(MAX+1)
+    data=read_stable_pdf(pdf)
     key=load_pem_private_key(Path(key_path).read_bytes(),password)
     if not isinstance(key,ec.EllipticCurvePrivateKey) or not isinstance(key.curve,ec.SECP256R1):raise ValueError('Invalid station key')
     def sign(message):
@@ -43,7 +44,7 @@ def sign_envelope(pdf,challenge,key_path,password,scanner):
 def main():
     p=argparse.ArgumentParser();sub=p.add_subparsers(dest='action',required=True)
     k=sub.add_parser('initialize');k.add_argument('--key',required=True);k.add_argument('--public',required=True)
-    a=sub.add_parser('attest');a.add_argument('--key',required=True);a.add_argument('--pdf',required=True);a.add_argument('--challenge',required=True);a.add_argument('--output',required=True);a.add_argument('--clamscan',required=True)
+    a=sub.add_parser('attest');a.add_argument('--key',required=True);a.add_argument('--pdf',required=True);a.add_argument('--intake-root',required=True);a.add_argument('--device',choices=['brother','plustek','kumon'],required=True);a.add_argument('--challenge',required=True);a.add_argument('--output',required=True);a.add_argument('--clamscan',required=True)
     args=p.parse_args()
     try:
         password=getpass.getpass('Station key password: ').encode()
@@ -53,7 +54,8 @@ def main():
             initialize(args.key,args.public,password)
         else:
             with open(args.challenge,'rb') as f:challenge=json.loads(f.read(12001))
-            result=sign_envelope(args.pdf,challenge,args.key,password,lambda data:engine_scan(data,args.clamscan))
+            pdf=resolve_input(args.intake_root,args.device,args.pdf,challenge['kind'])
+            result=sign_envelope(pdf,challenge,args.key,password,lambda data:engine_scan(data,args.clamscan))
             write_new(args.output,json.dumps(result,separators=(',',':')).encode())
         print('Completed')
     except Exception:print('Station operation rejected; no document transferred.',file=sys.stderr);return 1
