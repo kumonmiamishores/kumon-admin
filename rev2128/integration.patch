@@ -95,22 +95,23 @@
 @@ -1602 +1633 @@
 - for(const [key,label] of [['tuition','Tuition'],['enrollment','Enrollment'],['family','Family & Contacts'],['attendance','Attendance'],['history','History & Notes'],['verification','Verification']]){const tab=button(label,()=>selectRecordTab(key));tab.id='record-tab-'+key;tab.setAttribute('role','tab');tab.setAttribute('aria-controls','record-panel-'+key);recordTabs.append(tab);recordTabButtons.set(key,tab);const panel=node('div',null,'record-tab-panel');panel.id='record-panel-'+key;panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',tab.id);recordPanels.set(key,panel);mount.append(panel);}
 + for(const [key,label] of [['tuition','Tuition'],['enrollment','Enrollment'],['family','Family & Contacts'],['attendance','Attendance'],['history','History & Notes'],['verification','Verification'],...(['owner','instructor'].includes(staffRole)?[['documents','Documents & Authorizations']]:[])]){const tab=button(label,()=>selectRecordTab(key));tab.id='record-tab-'+key;tab.setAttribute('role','tab');tab.setAttribute('aria-controls','record-panel-'+key);recordTabs.append(tab);recordTabButtons.set(key,tab);const panel=node('div',null,'record-tab-panel');panel.id='record-panel-'+key;panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',tab.id);recordPanels.set(key,panel);mount.append(panel);}
-@@ -1603,0 +1635,3 @@
+@@ -1603,0 +1635,4 @@
 + if(recordPanels.has('documents')){const panel=recordPanels.get('documents');panel.append(node('p','Documents candidate — review only. Upload, issuance and operational permission changes are disabled until backend and policy acceptance.'));const b=button('Review document requirements',async()=>{b.disabled=true;try{const m=await import('./rev2128/template-catalog.mjs');if(!current())return;panel.append(table(['Document','Scope','Classification','Status'],m.templates.map(t=>[t.title,t.scope,t.classification,t.sensitive?'Restricted intake required':'Draft / not approved for issuance'])));}catch{if(current())panel.append(node('p','Document catalog unavailable.'));}});panel.append(b);
-+ const h=button('View saved document evidence',async()=>{h.disabled=true;try{const m=await import('./rev2128/documents-ui.mjs');if(!current())return;const root=node('div');panel.append(root);await m.mountDocuments(root,client,id,{readOnly:true});}catch{if(current())panel.append(node('p','Saved document evidence unavailable.'));}finally{h.disabled=false;}});panel.append(h);
++ const savedDocumentRoot=node('div');const documentCurrent=()=>current()&&selectedRecordTab==='documents'&&!interrupted;const h=button('View saved document evidence',async()=>{h.disabled=true;try{const m=await import('./rev2128/documents-ui.mjs');if(!current())return;await m.mountDocuments(savedDocumentRoot,client,id,{readOnly:true,isCurrent:documentCurrent});}catch{if(current())panel.append(node('p','Saved document evidence unavailable.'));}finally{h.disabled=false;}});panel.append(h,savedDocumentRoot);
++ const requestRoot=node('div');const request=button('Prepare draft document request',async()=>{request.disabled=true;try{const m=await import('./rev2128/document-request-ui.mjs');if(!current())return;m.mountDocumentRequest(requestRoot,allStudents,id);}catch{if(current())panel.append(node('p','Draft request planning unavailable.'));}finally{request.disabled=false;}});panel.append(request,requestRoot);
 + const stage=button('Stage scanner PDFs for review',async()=>{stage.disabled=true;try{const m=await import('./rev2128/intake.mjs');if(!current())return;const f=node('input');f.type='file';f.multiple=true;f.accept='.pdf,application/pdf';const status=node('p','Choose ordinary signed PDFs from the scanner output folder. Do not select Payliance or banking documents. Nothing is uploaded.');const batch=node('div');panel.append(status,f,batch);let stageRevision=0;f.onchange=async()=>{const revision=++stageRevision;batch.replaceChildren();try{const rows=await m.stageOriginals(f.files);if(!current()||revision!==stageRevision)return;status.textContent=rows.length+' file(s) staged locally; no records changed.';for(const row of rows){const line=node('div');line.append(node('p',row.file.name+' — '+(row.error|| (row.duplicate?'Duplicate in this batch':'Unassigned; verify student manually'))));if(!row.error&&!row.duplicate){const choose=node('select');choose.append(new Option('Select student',''),new Option(studentName(st),id));const chk=node('input');chk.type='checkbox';const l=node('label',' I verified this is an ordinary document for the selected student (no financial data)');l.prepend(chk);const out=node('p');const draw=()=>{row.studentId=choose.value;row.reviewed=chk.checked;row.classification=chk.checked?'ordinary':null;out.textContent=m.reviewReady(row)?'Reviewed locally — storage disabled':'Review required';};choose.onchange=()=>{chk.checked=false;draw()};chk.onchange=draw;line.append(choose,l,out);}batch.append(line);}}catch(e){if(current()&&revision===stageRevision)status.textContent=e.message;}};}catch{if(current())panel.append(node('p','Scanner staging unavailable.'));}finally{stage.disabled=false;}});panel.append(stage);}
-@@ -1778 +1812 @@
+@@ -1778 +1813 @@
 -async function showTuitionDirectory(){$('tuitionDirectory').querySelector(':scope > .student-tabs')?.remove();updateModuleNavigation('tuition');rememberRoute(()=>{setView('tuition',false);return showTuitionDirectory();});const generation=++restoredEpoch;if(!staffActive)return;directoryLinks=new Map();$('tuitionUnavailable').classList.add('hidden');$('tuitionMount').classList.add('hidden');$('tuitionDirectory').classList.remove('hidden');renderTuitionDirectory();try{await Promise.all([loadTuitionStatusRows(true),loadAuditProgress()]);const r={data:[...rosterEvidence.values()].filter(Boolean)};if(generation!==restoredEpoch||!staffActive)return;if(!r.error){directoryLinks=new Map((r.data||[]).filter(x=>x.parent_customer_id||x.student_customer_id).map(x=>[x.student_id,{responsible_party_name:(x.billing_customer||('QBO #'+(x.parent_customer_id||x.student_customer_id)))+(x.verified?'':' — pending verification'),qbo_parent_customer_id:x.parent_customer_id,qbo_student_customer_id:x.student_customer_id}]));renderTuitionDirectory();void refreshLinkedRoster();}}catch{}}
 +async function showTuitionDirectory(){$('tuitionDirectory').querySelector(':scope > .student-tabs')?.remove();updateModuleNavigation('tuition');rememberRoute(()=>{setView('tuition',false);return showTuitionDirectory();});sharedRoute('tuition','Student Accounts');const generation=++restoredEpoch;if(!staffActive)return;directoryLinks=new Map();$('tuitionUnavailable').classList.add('hidden');$('tuitionMount').classList.add('hidden');$('tuitionDirectory').classList.remove('hidden');renderTuitionDirectory();try{await Promise.all([loadTuitionStatusRows(true),loadAuditProgress()]);const r={data:[...rosterEvidence.values()].filter(Boolean)};if(generation!==restoredEpoch||!staffActive)return;if(!r.error){directoryLinks=new Map((r.data||[]).filter(x=>x.parent_customer_id||x.student_customer_id).map(x=>[x.student_id,{responsible_party_name:(x.billing_customer||('QBO #'+(x.parent_customer_id||x.student_customer_id)))+(x.verified?'':' — pending verification'),qbo_parent_customer_id:x.parent_customer_id,qbo_student_customer_id:x.student_customer_id}]));renderTuitionDirectory();void refreshLinkedRoster();}}catch{}}
-@@ -1997,2 +2031,2 @@
+@@ -1997,2 +2032,2 @@
 -function rememberRoute(render){if(navRestoring||!staffActive)return; if(navCurrent){navCurrent.scroll=window.scrollY;navCurrent.search=$('tuitionDirectorySearch').value;navCurrent.filter=$('tuitionDirectoryFilter').value;navCurrent.inactive=$('directoryEnrollment').checked;}const key=++navSerial;navCurrent={render,scroll:0};navRoutes.set(key,navCurrent);history.pushState({kumonRoute:key},'');}
 -window.addEventListener('popstate',async e=>{const route=navRoutes.get(e.state?.kumonRoute);if(!staffActive||!route)return;navRestoring=true;try{navCurrent=route;if(route.search!==undefined){$('tuitionDirectorySearch').value=route.search;$('tuitionDirectoryFilter').value=route.filter;$('directoryEnrollment').checked=!!route.inactive;}await route.render();window.scrollTo(0,route.scroll);}finally{navRestoring=false;}});
 +function rememberRoute(render){if(navRestoring||!staffActive)return; if(navCurrent){navCurrent.scroll=window.scrollY;navCurrent.search=$('tuitionDirectorySearch').value;navCurrent.filter=$('tuitionDirectoryFilter').value;navCurrent.inactive=$('directoryEnrollment').checked;}const key=++navSerial;navCurrent={render,scroll:0,auditOrigin};navRoutes.set(key,navCurrent);history.pushState({kumonRoute:key},'');}
 +window.addEventListener('popstate',async e=>{const route=navRoutes.get(e.state?.kumonRoute);if(!staffActive||!route)return;navRestoring=true;try{navCurrent=route;auditOrigin=route.auditOrigin??null;if(route.search!==undefined){$('tuitionDirectorySearch').value=route.search;$('tuitionDirectoryFilter').value=route.filter;$('directoryEnrollment').checked=!!route.inactive;}await route.render();window.scrollTo(0,route.scroll);}finally{navRestoring=false;}});
-@@ -2000 +2034 @@
+@@ -2000 +2035 @@
 - if(interrupted){resumeInterrupted();return;}if(!['checkin','board','students','monitor','ksis','tuition','todo','audits','inventory'].includes(view))return;
 + if(interrupted){resumeInterrupted();return;}if(record&&!['ksis','inventory'].includes(view))auditOrigin=null;if(!['checkin','board','students','monitor','ksis','tuition','todo','audits','inventory'].includes(view))return;
-@@ -2008,0 +2043,21 @@
+@@ -2008,0 +2044,21 @@
 +const sharedNavigation=Object.freeze({
 + attendance:{title:'Attendance',tabs:['Check In','Instructor Monitor','Attendance Board']},
 + students:{title:'Student Administration',tabs:['Student Directory','K-SIS Reconciliation','New Enrollment','Enrollments in Progress','Center Inventory & Loans']},
@@ -132,7 +133,7 @@
 + makeNav(tabs,tab);if(view==='tuition'&&tab==='Billing & Payments')makeNav(billing,child);if(view==='tuition'&&tab==='Accounting')makeNav(accounting,child);
 + if(view==='tasks'&&tab==='Audits'&&child){const h=document.createElement('h3');h.textContent=child;h.style.textAlign='center';root.append(h);}
 +}
-@@ -2011 +2066,6 @@
+@@ -2011 +2067,6 @@
 - document.querySelectorAll('.app-tabs button').forEach(b=>b.setAttribute('aria-selected',String(b.id==='attendanceMain'?attendance:b.id==='quickCheckin'?false:b.dataset.view===(admin||view==='ksis'||view==='inventory'?'students':view==='audits'?'todo':view))));
 + if(auditOrigin&&['ksis','inventory','tuition','audits'].includes(view))sharedRoute('tasks','Audits',auditOrigin);
 + else if(attendance)sharedRoute('attendance',{checkin:'Check In',monitor:'Instructor Monitor',board:'Attendance Board'}[view]);
@@ -140,24 +141,50 @@
 + else if(view==='todo'||view==='audits')sharedRoute('tasks',view==='audits'?'Audits':'Tasks');
 + else if(view==='tuition')sharedRoute('tuition','Overview');
 + document.querySelectorAll('.app-tabs button').forEach(b=>b.setAttribute('aria-selected',String(b.id==='attendanceMain'?attendance:b.id==='quickCheckin'?false:b.dataset.view===(auditOrigin&&['ksis','inventory','tuition'].includes(view)?'todo':admin||view==='ksis'||view==='inventory'?'students':view==='audits'?'todo':view))));
-@@ -2018 +2078 @@
+@@ -2018 +2079 @@
 - document.querySelectorAll('.app-view').forEach(el=>el.classList.toggle('hidden',el!==x.el));updateModuleNavigation(x.el.dataset.screen,x.admin);
 + auditOrigin=x.auditOrigin;document.querySelectorAll('.app-view').forEach(el=>el.classList.toggle('hidden',el!==x.el));updateModuleNavigation(x.el.dataset.screen,x.admin);if(x.route)sharedRoute(x.route.view,x.route.tab,x.route.child);if(x.route?.view==='tasks'&&x.route.tab==='Audits')document.querySelectorAll('.app-tabs button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view==='todo')));
-@@ -2025 +2085 @@
+@@ -2025 +2086 @@
 - interrupted={el,actor:$('identity').textContent,admin:document.querySelector('.app-tabs [data-view=students]').getAttribute('aria-selected')==='true',statsHidden:document.querySelector('.stats')?.classList.contains('hidden'),dateHidden:$('attendanceDateBar').classList.contains('hidden'),scroll:window.scrollY};
 + interrupted={el,auditOrigin,route:activeSharedRoute&&{...activeSharedRoute},actor:$('identity').textContent,admin:document.querySelector('.app-tabs [data-view=students]').getAttribute('aria-selected')==='true',statsHidden:document.querySelector('.stats')?.classList.contains('hidden'),dateHidden:$('attendanceDateBar').classList.contains('hidden'),scroll:window.scrollY};
-@@ -2028 +2088 @@
+@@ -2028 +2089 @@
 -document.querySelectorAll('.app-tabs button:not(#quickCheckin),#attendanceSubnav [data-view]').forEach(b=>b.addEventListener('click',()=>{if(interrupted){resumeInterrupted();return;}setView(b.dataset.view);}));
 +document.querySelectorAll('.app-tabs button:not(#quickCheckin),#attendanceSubnav [data-view]').forEach(b=>b.addEventListener('click',()=>{if(interrupted){resumeInterrupted();return;}auditOrigin=null;setView(b.dataset.view);}));
-@@ -2031,2 +2091,2 @@
+@@ -2031,2 +2092,2 @@
 - const mount=target;mount.querySelector(':scope > .student-tabs')?.remove();const nav=document.createElement('nav');nav.className='student-tabs';
 - for(const [label,fn] of [['Student Directory',()=>setView('students')],['K-SIS Reconciliation',()=>{$('ksisOpen').click()}],['New Enrollment',()=>{setView('tuition',false);mountRegistration();}],['Enrollments in Progress',()=>{setView('tuition',false);mountEnrollmentDrafts();}]]){
 + if(auditOrigin)sharedRoute('tasks','Audits',auditOrigin);else sharedRoute('students',active==='Financial Review'?'K-SIS Reconciliation':active);const mount=target;mount.querySelector(':scope > .student-tabs')?.remove();const nav=document.createElement('nav');nav.className='student-tabs';
 + for(const [label,fn] of [['Student Directory',()=>setView('students')],['K-SIS Reconciliation',()=>{$('ksisOpen').click()}],['New Enrollment',()=>{setView('tuition',false);mountRegistration();}],['Enrollments in Progress',()=>{setView('tuition',false);mountEnrollmentDrafts();}],['Center Inventory & Loans',()=>setView('inventory')]]){
-@@ -2507 +2567 @@
+@@ -2507 +2568 @@
 -const leaveKsis=()=>{if(busy)return;if(draft?.rows.some(r=>r.pending)){status('Confirm pending source corrections before leaving.');return;}setView('students');};
 +const leaveKsis=()=>{if(busy)return;if(draft?.rows.some(r=>r.pending)){status('Confirm pending source corrections before leaving.');return;}setView(auditOrigin?'audits':'students');};
-@@ -2530,7 +2590,7 @@
+@@ -2522,0 +2584,25 @@
++// Read-only audit summaries. Absent or ambiguous evidence is not completion.
++function auditPopulation(rows){
++ if(!Array.isArray(rows))return null;
++ const groups=new Map();
++ for(const row of rows){if(!row||typeof row.student_id!=='string'||!row.student_id)return null;const a=groups.get(row.student_id)||[];a.push(row);groups.set(row.student_id,a);}
++ const active=[],inactive=[],unknown=[];
++ for(const [id,group] of groups){if(group.length!==1){unknown.push(id);continue;}const x=group[0];if(x.attendance_active===true)active.push(x);else if(x.attendance_active===false)inactive.push(x);else unknown.push(id);}
++ return {active,inactive,unknown};
++}
++function auditRecurringSummary(active,rows){
++ if(!Array.isArray(active)||!Array.isArray(rows))return null;
++ const byStudent=new Map();for(const r of rows){const a=byStudent.get(r.student_id)||[];a.push(r);byStudent.set(r.student_id,a);}
++ let verified=0,pending=0,unlinked=0,ambiguous=0;
++ for(const s of active){if(s.association_verified!==true){unlinked++;continue;}const a=byStudent.get(s.student_id)||[];if(a.length>1){ambiguous++;continue;}if(a[0]?.decision==='confirmed')verified++;else pending++;}
++ return {verified,pending,unlinked,ambiguous};
++}
++function auditActiveScope(associations,accounting){
++ const p=auditPopulation(associations);if(!p||!Array.isArray(accounting))return null;
++ const ids=new Set(),verified=p.active.filter(x=>x.association_verified===true);let mapped=0;
++ for(const row of verified){const links=accounting.filter(r=>r.student_id===row.student_id&&r.verified===true&&String(r.parent_customer_id)===String(row.parent_id));
++  if(links.length!==1||!/^\d{1,30}$/.test(String(links[0].parent_customer_id)))continue;
++  mapped++;for(const id of [links[0].parent_customer_id,links[0].student_customer_id])if(/^\d{1,30}$/.test(String(id)))ids.add(String(id));}
++ return {ids:[...ids],active:p.active.length,verified:verified.length,mapped,unknown:p.unknown.length};
++}
++
+@@ -2530,7 +2616,7 @@
 - const f=row('Student & Family',()=>{setView('tuition',false);mountAssociationQueue();});
 - const k=row('K-SIS Reconciliation',()=>$('ksisOpen').click());
 - const r=row('Recurring Transactions',financialRole()?()=>openB12Audit():null);
@@ -172,6 +199,22 @@
 + row('Enrollment Documents',financialRole()?()=>auditLaunch('Enrollment Documents',mountEnrollmentReconciliation):null);
 + row('Center Inventory',()=>auditLaunch('Center Inventory',()=>setView('inventory')));
 + const h=row('Historical account cleanup',()=>auditLaunch('Historical account cleanup',()=>openAuditWorkQueue('inactive-billing')));
-@@ -2702 +2762 @@
+@@ -2539 +2625 @@
+- const rows=a.value.data,active=rows.filter(x=>x.attendance_active===true),inactive=rows.filter(x=>x.attendance_active===false);
++ const population=auditPopulation(a.value.data);if(!population)throw Error('Invalid association population');const {active,inactive,unknown}=population;
+@@ -2544,2 +2630,2 @@
+- if(b.status==='fulfilled'&&!b.value.error&&Array.isArray(b.value.data)){const verified=new Set(b.value.data.filter(x=>x.decision==='confirmed').map(x=>x.student_id));r.v.textContent=active.filter(x=>x.association_verified===true&&verified.has(x.student_id)).length+' students';}
+- status.textContent=active.length+' active · '+inactive.length+' inactive · '+(rows.length-active.length-inactive.length)+' unknown status. Dash = not retrieved; identity counts are not report discrepancies.';
++ if(b.status==='fulfilled'&&!b.value.error&&Array.isArray(b.value.data)){const progress=auditRecurringSummary(active,b.value.data);r.v.textContent=progress.verified+' students';r.p.textContent=progress.pending+' pending · '+progress.unlinked+' billing link unverified · '+progress.ambiguous+' ambiguous';}
++ status.textContent=active.length+' active · '+inactive.length+' inactive · '+unknown.length+' unknown / ambiguous status. Dash = not retrieved; identity counts are not report discrepancies.';
+@@ -2551,2 +2637,2 @@
+- const active=a.data.filter(x=>x.attendance_active===true),activeIDs=new Set(active.filter(x=>x.association_verified===true).map(x=>x.student_id));const ids=new Set();for(const x of active.filter(x=>activeIDs.has(x.student_id))){const matches=b.data.filter(r=>r.student_id===x.student_id&&r.verified===true&&String(r.parent_customer_id)===String(x.parent_id));if(matches.length!==1)continue;for(const id of [matches[0].parent_customer_id,matches[0].student_customer_id])if(/^\d{1,30}$/.test(String(id)))ids.add(String(id));}
+- frame.contentWindow.postMessage({type:'ekms-active-audit-scope',ids:[...ids],active:active.length,verified:activeIDs.size},location.origin);
++ const scope=auditActiveScope(a.data,b.data);if(!scope)return;
++ frame.contentWindow.postMessage({type:'ekms-active-audit-scope',...scope},location.origin);
+@@ -2702 +2788 @@
 -$('inventoryBack').onclick=()=>setView('students');
 +$('inventoryBack').onclick=()=>setView(auditOrigin?'audits':'students');
+@@ -2721 +2807 @@
+- const {matchStudents,compareEnrollment}=await import('./enrollment-reconcile-rev2127.mjs');if(!alive())return;
++ const {matchStudents,compareEnrollment}=await import('./rev2128/enrollment-reconcile.mjs');if(!alive())return;
