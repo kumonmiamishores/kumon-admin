@@ -1,0 +1,12 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';globalThis.crypto??=webcrypto;
+import {createAttestationVerifier,canonicalScan,sha256} from './workstation-attestation.mjs';
+const id=i=>'00000000-0000-4000-8000-'+String(i).padStart(12,'0'),bytes=new TextEncoder().encode('%PDF-1.4\n%%EOF'),now=Date.now(),actor={id:id(1),role:'owner',active:true},input={request_id:id(2),kind:'policies_procedures'};
+const key=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),public_key=await crypto.subtle.exportKey('jwk',key.publicKey);
+const original={actor_id:actor.id,device_id:id(3),request_id:id(2),nonce:id(4),kind:input.kind,source:'center_scanner',sha256:await sha256(bytes),size:bytes.length,scanned_at:now,signature_date:now-1000,engine:'mock-local-engine',pdf_valid:true,malware_clean:true};
+async function run(overrides={},extra={},device={active:true,kinds:[input.kind],public_key},consumeNonce=async()=>true){const a={...original,...overrides};const signature=new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key.privateKey,new TextEncoder().encode(canonicalScan(a))));return createAttestationVerifier({getDevice:async()=>device,consumeNonce,now:()=>now})({actor,input,bytes,attestation:a,signature,...extra})}
+test('registered device attestation and exact bytes accepted',async()=>assert.equal(await run(),true));
+for(const [label,patch] of [['wrong hash',{sha256:'0'.repeat(64)}],['wrong request',{request_id:id(9)}],['wrong source',{source:'kumon_download'}],['unclean',{malware_clean:false}],['stale signature database',{signature_date:now-86400001}],['expired',{scanned_at:now-300001,signature_date:now-301000}]])test(label,async()=>assert.equal(await run(patch),false));
+test('revoked device rejected',async()=>assert.equal(await run({}, {},{active:false,kinds:[input.kind],public_key}),false));
+test('signature tamper rejected',async()=>assert.equal(await run({}, {signature:new Uint8Array(64)}),false));
+test('nonce replay rejected',async()=>{let used=false;const consume=async()=>{if(used)return false;used=true;return true};assert.equal(await run({}, {},undefined,consume),true);assert.equal(await run({}, {},undefined,consume),false)});
+test('instructor cannot authorize direct debit',async()=>assert.equal(await run({kind:'direct_debit'},{actor:{...actor,role:'instructor'},input:{...input,kind:'direct_debit'}},{active:true,kinds:['direct_debit'],public_key}),false));
