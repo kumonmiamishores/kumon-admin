@@ -22,3 +22,16 @@ export function auditActiveScope(associations,accounting){
   mapped++;for(const id of [links[0].parent_customer_id,links[0].student_customer_id])if(/^\d{1,30}$/.test(String(id)))ids.add(String(id));}
  return {ids:[...ids],active:p.active.length,verified:verified.length,mapped,unknown:p.unknown.length};
 }
+
+// Ambiguous records are excluded rather than silently accepting the last row.
+export function auditUniqueRows(rows){
+ if(!Array.isArray(rows))return null;
+ const unique=new Map(),duplicates=new Set();
+ for(const row of rows){
+  if(!row||typeof row.student_id!=='string'||!row.student_id)return null;
+  const id=row.student_id;
+  if(unique.has(id)||duplicates.has(id)){unique.delete(id);duplicates.add(id);continue;}
+  unique.set(id,row);
+ }
+ return {unique,duplicates};
+}
